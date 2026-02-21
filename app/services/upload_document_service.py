@@ -14,6 +14,11 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 from urllib.parse import unquote
 
+# 압축 해제 후 문서별 파서/임베딩 대상 확장자 (.zip, .egg 등은 해제 후 내부 파일 처리)
+ARCHIVE_EXTENSIONS = (".zip", ".egg", ".jar", ".whl")
+ARCHIVE_MAX_MEMBERS = 500
+ARCHIVE_MAX_TOTAL_BYTES = 100 * 1024 * 1024  # 100MB
+
 import httpx
 from fastapi import UploadFile
 
@@ -63,15 +68,105 @@ class UploadDocumentService:
             int(settings.auto_context_extract_min_chars_for_llm),
         )
 
+    @staticmethod
+    def _is_archive(file_name: str) -> bool:
+        if not file_name:
+            return False
+        return Path(file_name).suffix.lower() in ARCHIVE_EXTENSIONS
+
+    @staticmethod
+    def _extract_archive_members(
+        content: bytes,
+        archive_file_name: str,
+    ) -> List[Tuple[bytes, str]]:
+        """압축을 임시 디렉터리에 풀지 않고 메모리에서 멤버만 읽어 (bytes, safe_name) 리스트 반환. 경로 순회·과다 멤버 제한."""
+        out: List[Tuple[bytes, str]] = []
+        total_bytes = 0
+        try:
+            with zipfile.ZipFile(io.BytesIO(content), "r") as zf:
+                for name in zf.namelist():
+                    if len(out) >= ARCHIVE_MAX_MEMBERS:
+                        break
+                    if name.endswith("/") or name.endswith("\\"):
+                        continue
+                    parts = Path(name.replace("\\", "/")).parts
+                    if ".." in parts:
+                        continue
+                    clean = Path(name).name
+                    if not clean or clean.startswith("."):
+                        continue
+                    try:
+                        data = zf.read(name)
+                    except (zipfile.BadZipFile, KeyError, RuntimeError):
+                        continue
+                    total_bytes += len(data)
+                    if total_bytes > ARCHIVE_MAX_TOTAL_BYTES:
+                        break
+                    safe = UploadDocumentService._sanitize_filename(
+                        UploadDocumentService._normalize_filename(clean)
+                    )
+                    if not safe:
+                        safe = f"doc_{len(out)}"
+                    out.append((data, safe))
+        except (zipfile.BadZipFile, zlib.error, OSError):
+            pass
+        return out
+
     async def ingest(
         self,
         file: UploadFile,
         top_down_context: Optional[Dict[str, str]] = None,
         already_embedded: bool = False,
-    ) -> Dict:
+    ) -> List[Dict]:
+        """단일 파일 또는 압축 파일(.zip/.egg 등) 업로드. 압축이면 해제 후 내부 문서별로 추출·임베딩. 반환: 항상 리스트(1건이면 1개 요소)."""
         content = await file.read()
         original_file_name = file.filename or "upload.txt"
         content_type = (getattr(file, "content_type", None) or "").strip().lower()
+
+        if self._is_archive(original_file_name):
+            members = self._extract_archive_members(content, original_file_name)
+            if not members:
+                return [
+                    await self._ingest_one(
+                        content,
+                        original_file_name,
+                        content_type,
+                        top_down_context,
+                        already_embedded,
+                        archive_note="archive empty or invalid",
+                    )
+                ]
+            results: List[Dict] = []
+            for member_bytes, member_name in members:
+                one = await self._ingest_one(
+                    member_bytes,
+                    member_name,
+                    content_type,
+                    top_down_context,
+                    already_embedded,
+                )
+                results.append(one)
+            return results
+        return [
+            await self._ingest_one(
+                content,
+                original_file_name,
+                content_type,
+                top_down_context,
+                already_embedded,
+            )
+        ]
+
+    async def _ingest_one(
+        self,
+        content: bytes,
+        original_file_name: str,
+        content_type: str,
+        top_down_context: Optional[Dict[str, str]],
+        already_embedded: bool,
+        archive_note: Optional[str] = None,
+    ) -> Dict:
+        """단일 문서(바이트)에 대해 저장·추출·메타·인덱싱·임베딩 수행."""
         normalized_name = self._normalize_filename(original_file_name)
         safe_name = self._sanitize_filename(normalized_name)
         safe_name = self._repair_filename_if_needed(safe_name, content_type)
@@ -131,6 +226,8 @@ class UploadDocumentService:
             warning = "Failed to extract text from file. Please verify parser support for this file type."
         if warnings_extract:
             warning = self._append_warning(warning, " / ".join(warnings_extract))
+        if archive_note:
+            warning = self._append_warning(warning, archive_note)
 
         manual_context = self._normalize_context(top_down_context or {})
         inferred_context: Dict[str, str] = {}
@@ -242,6 +339,21 @@ class UploadDocumentService:
             "top_down_context": merged_context,
             "warning": warning,
         }
+
+    async def ingest_many(
+        self,
+        files: List[UploadFile],
+        top_down_context: Optional[Dict[str, str]] = None,
+        already_embedded: bool = False,
+    ) -> List[Dict]:
+        """다중 파일 업로드. 각 파일이 압축이면 해제 후 내부 문서별로 처리. 반환: 모든 문서 결과 리스트."""
+        results: List[Dict] = []
+        for file in files:
+            if not file or not getattr(file, "filename", None):
+                continue
+            items = await self.ingest(file, top_down_context=top_down_context, already_embedded=already_embedded)
+            results.extend(items)
+        return results
 
     @staticmethod
     def _prefer_tika_first(parser: str) -> bool:

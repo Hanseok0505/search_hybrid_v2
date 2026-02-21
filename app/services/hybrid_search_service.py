@@ -7,13 +7,13 @@ import time
 from app.clients.elasticsearch_client import ElasticsearchClient
 from app.clients.graph_client import GraphSearchClient
 from app.clients.milvus_client import MilvusVectorClient
-from app.core.config import settings
 from app.domain.construction import merge_top_down_filters
 from app.models.schemas import SearchRequest, SearchResponse
 from app.services.cache import SearchCache
 from app.services.embedding_service import EmbeddingService
 from app.services.llm_reranker import LLMReranker
 from app.services.ranking import weighted_reciprocal_rank_fusion
+from app.services.ranking_profile import get_rrf_weights
 from app.services.source_service import SourceService
 from app.utils.compat import to_thread
 
@@ -123,15 +123,13 @@ class HybridSearchService:
                         continue
                     ranked_lists[name] = result
 
-                fused = weighted_reciprocal_rank_fusion(
-                    ranked_lists=ranked_lists,
-                    weights={
-                        "elastic": settings.weight_elastic if "elastic" in ranked_lists else 0.0,
-                        "vector": settings.weight_vector if "vector" in ranked_lists else 0.0,
-                        "graph": settings.weight_graph if "graph" in ranked_lists else 0.0,
-                        "local": settings.weight_local if "local" in ranked_lists else 0.0,
-                    },
+                weights = get_rrf_weights(
+                    has_elastic="elastic" in ranked_lists,
+                    has_vector="vector" in ranked_lists,
+                    has_graph="graph" in ranked_lists,
+                    has_local="local" in ranked_lists,
                 )
+                fused = weighted_reciprocal_rank_fusion(ranked_lists=ranked_lists, weights=weights)
             else:
                 fused = []
 

@@ -18,6 +18,7 @@ from app.domain.construction import (
     build_function_score_functions,
     expand_construction_query,
 )
+from app.services.query_expansion_config import expand_query_with_rules
 from app.models.schemas import Candidate
 from app.services.sample_store import SampleStore
 
@@ -107,6 +108,7 @@ class ElasticsearchClient:
             return []
 
         expanded_query = expand_construction_query(query)
+        expanded_query = expand_query_with_rules(expanded_query)
         must_clause: list[dict] = [
             {
                 "multi_match": {

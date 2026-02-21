@@ -1,4 +1,7 @@
 from __future__ import annotations
+
+from fastapi import Request
+
 from app.clients.elasticsearch_client import ElasticsearchClient
 from app.clients.graph_client import GraphSearchClient
 from app.clients.milvus_client import MilvusVectorClient
@@ -10,7 +13,6 @@ from app.services.llm_gateway import LLMGateway
 from app.services.llm_reranker import LLMReranker
 from app.services.source_service import SourceService
 from app.services.upload_document_service import UploadDocumentService
-
 
 class Container:
     def __init__(self) -> None:
@@ -48,6 +50,15 @@ class Container:
         await self.reranker.close()
         await self.llm_gateway.close()
         await self.free_answer.close()
+
+
+def get_container(request: Request) -> Container:
+    """Request-scoped container (for use with Depends)."""
+    container = getattr(request.app.state, "container", None)
+    if container is None:
+        container = Container()
+        request.app.state.container = container
+    return container
 
 
 

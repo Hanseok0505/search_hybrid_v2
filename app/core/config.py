@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 from typing import Optional
 
 from pydantic import Field
@@ -12,6 +12,7 @@ class Settings(BaseSettings):
     app_env: str = "dev"
     app_port: int = 8000
     log_level: str = "INFO"
+    json_logging: bool = False  # True면 요청별 JSON 한 줄 로깅 (D:\search-gpt 스타일)
 
     elastic_enabled: bool = True
     elastic_url: str = "http://elasticsearch:9200"
@@ -73,6 +74,12 @@ class Settings(BaseSettings):
     auto_context_extract_max_chars: int = 6000
     auto_context_extract_min_chars_for_llm: int = 120
     auto_context_extract_llm_model: Optional[str] = None
+
+    query_expansion_enabled: bool = True
+    query_expansion_path: str = "config/query_expansion.yaml"
+    query_expansion_max_added: int = 6
+
+    ranking_profile_config: str = "config/ranking_profiles.yaml"
 
     sample_mode: bool = False
     sample_data_path: str = "sample_data/sample_docs.json"

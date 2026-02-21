@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
@@ -337,8 +337,14 @@
       <div class="pane-body">
         <div class="card">
           <h3>Upload</h3>
-          <label for="uploadFile">File</label>
-          <input id="uploadFile" type="file" />
+          <div>
+            <label for="uploadFile">Files (multiple)</label>
+            <input id="uploadFile" type="file" multiple />
+          </div>
+          <div style="margin-top:6px;">
+            <label for="uploadFolder">Folder</label>
+            <input id="uploadFolder" type="file" webkitdirectory directory multiple />
+          </div>
 
           <div class="grid-2" style="margin-top:8px;">
             <div>
@@ -797,13 +803,21 @@
 
     async function uploadFile() {
       const fileEl = el("uploadFile");
-      if (!fileEl.files || !fileEl.files[0]) {
-        el("uploadStatus").textContent = "No file selected.";
+      const folderEl = el("uploadFolder");
+      const allFiles = [];
+      if (fileEl.files && fileEl.files.length) {
+        for (let i = 0; i < fileEl.files.length; i++) allFiles.push(fileEl.files[i]);
+      }
+      if (folderEl.files && folderEl.files.length) {
+        for (let i = 0; i < folderEl.files.length; i++) allFiles.push(folderEl.files[i]);
+      }
+      if (!allFiles.length) {
+        el("uploadStatus").textContent = "No file or folder selected.";
         return;
       }
 
       const form = new FormData();
-      form.append("file", fileEl.files[0]);
+      for (const f of allFiles) form.append("files", f);
       form.append("top_down_context", JSON.stringify(collectUploadTopDown()));
       form.append("already_embedded", el("uploadAlreadyEmbedded").checked ? "true" : "false");
 
@@ -814,18 +828,22 @@
         return;
       }
 
-      const ctx = body.top_down_context || {};
+      const items = body.items || [];
+      const lines = items.map((it, i) => [
+        `[${i + 1}] ${it.file_name} -> ${it.doc_id}`,
+        `parser:${it.parser} extracted:${it.extracted} embedding:${it.embedding_indexed ? "ok" : "skipped"}`,
+        it.warning ? `warning:${it.warning}` : "",
+      ].filter(Boolean).join(" "));
+      const ctx = (items[0] && items[0].top_down_context) || {};
       const ctxText = Object.keys(ctx).length ? JSON.stringify(ctx) : "{}";
       el("uploadStatus").textContent = [
-        `uploaded: ${body.doc_id}`,
-        `parser:${body.parser}`,
-        `extracted:${body.extracted}`,
-        `embedding:${body.embedding_indexed ? "ok" : "skipped"}`,
-        `auto_context:${body.automatic_context_extracted ? "yes" : "no"}`,
+        `uploaded ${items.length} doc(s)`,
+        ...lines,
         `ctx:${ctxText}`,
-        body.warning ? `warning:${body.warning}` : "",
       ].filter(Boolean).join("\n");
 
+      fileEl.value = "";
+      if (folderEl) folderEl.value = "";
       await refreshSources();
     }
 

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import io
+import zipfile
 
 from app.core.config import settings
 from app.services.upload_document_service import UploadDocumentService
@@ -39,13 +41,14 @@ def _setup_isolated_storage(tmp_path, monkeypatch) -> UploadDocumentService:
 def test_cp949_txt_extracts_text_and_marks_metadata(tmp_path, monkeypatch):
     service = _setup_isolated_storage(tmp_path, monkeypatch)
     text = "안전 점검을 위한 건설 샘플 문서 본문"
-    payload = asyncio.run(
+    results = asyncio.run(
         service.ingest(
             file=_FakeUploadFile("site_note_cp949.txt", text.encode("cp949")),
             top_down_context={"project_id": "PROJ"},
             already_embedded=True,
         )
     )
+    payload = results[0]
 
     assert payload["indexed"] is True
     assert payload["warning"] is None
@@ -61,12 +64,13 @@ def test_cp949_txt_extracts_text_and_marks_metadata(tmp_path, monkeypatch):
 
 def test_non_text_file_marked_as_not_extracted(tmp_path, monkeypatch):
     service = _setup_isolated_storage(tmp_path, monkeypatch)
-    payload = asyncio.run(
+    results = asyncio.run(
         service.ingest(
             file=_FakeUploadFile("image.bin", b"\x00\x01\x02"),
             already_embedded=False,
         )
     )
+    payload = results[0]
 
     assert payload["extracted"] is False
     assert payload["warning"] is not None
@@ -82,12 +86,13 @@ def test_dpe_is_skipped_when_not_configured(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "upstage_dpe_api_key", "")
     service = UploadDocumentService()
 
-    payload = asyncio.run(
+    results = asyncio.run(
         service.ingest(
             file=_FakeUploadFile("scan.pdf", b"\x00\x01\x02"),
             already_embedded=False,
         )
     )
+    payload = results[0]
 
     assert payload["extracted"] is False
     assert "upstage_dpe skipped" in (payload["warning"] or "")
@@ -95,7 +100,7 @@ def test_dpe_is_skipped_when_not_configured(tmp_path, monkeypatch):
 
 def test_auto_context_extraction_from_filename_and_text(tmp_path, monkeypatch):
     service = _setup_isolated_storage(tmp_path, monkeypatch)
-    payload = asyncio.run(
+    results = asyncio.run(
         service.ingest(
             file=_FakeUploadFile(
                 "PROJ-SMART-CAMPUS_TOWER-A_B2_PKG-STR-001_slab.txt",
@@ -104,6 +109,7 @@ def test_auto_context_extraction_from_filename_and_text(tmp_path, monkeypatch):
             already_embedded=False,
         )
     )
+    payload = results[0]
 
     assert payload["indexed"] is True
     assert payload["automatic_context_extracted"] is True
@@ -117,7 +123,7 @@ def test_auto_context_extraction_from_filename_and_text(tmp_path, monkeypatch):
 
 def test_manual_context_overrides_auto_context(tmp_path, monkeypatch):
     service = _setup_isolated_storage(tmp_path, monkeypatch)
-    payload = asyncio.run(
+    results = asyncio.run(
         service.ingest(
             file=_FakeUploadFile(
                 "PROJ-SMART-CAMPUS_TOWER-A_B2_concrete.txt",
@@ -127,6 +133,7 @@ def test_manual_context_overrides_auto_context(tmp_path, monkeypatch):
             already_embedded=False,
         )
     )
+    payload = results[0]
 
     assert payload["indexed"] is True
     assert payload["top_down_context"].get("building") == "TOWER-Z"
@@ -144,12 +151,13 @@ def test_upload_sets_embedding_indexed_when_vector_index_succeeds(tmp_path, monk
         vector=_FakeVectorClient(),
         embedding=_FakeEmbeddingService(),
     )
-    payload = asyncio.run(
+    results = asyncio.run(
         service.ingest(
             file=_FakeUploadFile("embedding_probe.txt", b"Embedding should be indexed."),
             already_embedded=False,
         )
     )
+    payload = results[0]
 
     assert payload["embedding_indexed"] is True
     docs = service._load_docs()
@@ -158,7 +166,7 @@ def test_upload_sets_embedding_indexed_when_vector_index_succeeds(tmp_path, monk
 
 def test_auto_context_extraction_avoids_duplicate_building_and_wbs(tmp_path, monkeypatch):
     service = _setup_isolated_storage(tmp_path, monkeypatch)
-    payload = asyncio.run(
+    results = asyncio.run(
         service.ingest(
             file=_FakeUploadFile(
                 "auto_context_check.txt",
@@ -167,8 +175,34 @@ def test_auto_context_extraction_avoids_duplicate_building_and_wbs(tmp_path, mon
             already_embedded=False,
         )
     )
+    payload = results[0]
 
     ctx = payload["top_down_context"]
     assert ctx.get("project_id") == "PROJ-SMART-CAMPUS"
     assert ctx.get("building") == "TOWER-A"
     assert ctx.get("wbs_code") == "WBS-STR-100"
+
+
+def test_zip_upload_extracts_and_indexes_members(tmp_path, monkeypatch):
+    service = _setup_isolated_storage(tmp_path, monkeypatch)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("inner.txt", "Content inside zip for extraction.")
+        zf.writestr("nested/other.txt", "Second file in archive.")
+    buf.seek(0)
+    zip_bytes = buf.getvalue()
+    fake_zip = _FakeUploadFile("docs.zip", zip_bytes)
+
+    results = asyncio.run(
+        service.ingest(
+            file=fake_zip,
+            already_embedded=False,
+        )
+    )
+
+    assert len(results) == 2
+    docs = service._load_docs()
+    assert len(docs) == 2
+    content_texts = [d["content"] for d in docs]
+    assert "Content inside zip for extraction." in content_texts[0]
+    assert "Second file in archive." in content_texts[1]

@@ -117,6 +117,11 @@ class UploadResponse(BaseModel):
     warning: Optional[str] = None
 
 
+class UploadBatchResponse(BaseModel):
+    """다중/폴더 업로드 또는 압축 해제 시 여러 문서 결과."""
+    items: List[UploadResponse] = Field(default_factory=list)
+
+
 class FreeAnswerRequest(BaseModel):
     query: str = Field(min_length=1, max_length=1024)
     provider: Optional[str] = None

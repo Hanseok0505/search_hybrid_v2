@@ -6,7 +6,7 @@ from typing import List, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 
-from app.dependencies import Container
+from app.dependencies import Container, get_container
 from app.models.schemas import (
     AskRequest,
     AskResponse,
@@ -25,19 +25,12 @@ from app.models.schemas import (
     SearchRequest,
     SearchResponse,
     SourceListResponse,
+    UploadBatchResponse,
     UploadResponse,
 )
 from app.core.config import settings
 
 router = APIRouter(prefix="/v1", tags=["search"])
-
-
-def get_container(request: Request) -> Container:
-    container = getattr(request.app.state, "container", None)
-    if container is None:
-        container = Container()
-        request.app.state.container = container
-    return container
 
 
 @router.post("/search", response_model=SearchResponse)
@@ -84,13 +77,15 @@ async def cache_invalidate(
     return {"deleted": deleted, "prefix": payload.prefix}
 
 
-@router.post("/upload", response_model=UploadResponse)
+@router.post("/upload", response_model=UploadBatchResponse)
 async def upload_file(
-    file: UploadFile = File(...),
     top_down_context: str = Form(default="{}"),
     already_embedded: bool = Form(default=False),
+    file: Optional[UploadFile] = File(default=None),
+    files: Optional[List[UploadFile]] = File(default=None),
     container: Container = Depends(get_container),
-) -> UploadResponse:
+) -> UploadBatchResponse:
+    """단일 파일, 다중 파일, 또는 폴더 업로드. 압축(.zip/.egg 등)은 임시 해제 후 내부 문서별 추출·임베딩."""
     try:
         parsed = {}
         if top_down_context:
@@ -100,12 +95,29 @@ async def upload_file(
                     parsed = {}
             except Exception:
                 parsed = {}
-        out = await container.uploads.ingest(
-            file=file,
-            top_down_context=parsed,
-            already_embedded=already_embedded,
-        )
-        return UploadResponse.model_validate(out)
+        to_ingest: List[UploadFile] = []
+        if files:
+            to_ingest = [f for f in files if f and getattr(f, "filename", None)]
+        if file and getattr(file, "filename", None):
+            to_ingest.append(file)
+        if not to_ingest:
+            raise HTTPException(status_code=400, detail="No file(s) provided. Use 'file' or 'files'.")
+        if len(to_ingest) == 1:
+            results = await container.uploads.ingest(
+                file=to_ingest[0],
+                top_down_context=parsed,
+                already_embedded=already_embedded,
+            )
+        else:
+            results = await container.uploads.ingest_many(
+                files=to_ingest,
+                top_down_context=parsed,
+                already_embedded=already_embedded,
+            )
+        items = [UploadResponse.model_validate(r) for r in results]
+        return UploadBatchResponse(items=items)
+    except HTTPException:
+        raise
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 

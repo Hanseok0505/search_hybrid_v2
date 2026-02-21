@@ -5,7 +5,8 @@ from dataclasses import dataclass
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app.api.routes.search import get_container, router
+from app.dependencies import get_container
+from app.api.routes.search import router
 
 
 @dataclass
